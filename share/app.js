@@ -75,6 +75,63 @@ function card(item) {
   a.append(node("h2", item.title), node("p", price(item)));
   return a;
 }
+function friendshipAction(profileID) {
+  const box = node("div", null, "actions"), status = node("p");
+  status.setAttribute("role", "status");
+  const generation = revision;
+  let busy = false, actionFailed = false;
+  const button = action("Checking friendship…", async () => {
+    if (busy || generation !== revision) return;
+    if (!client.isSignedIn()) {
+      login();
+      return;
+    }
+    busy = true;
+    button.disabled = true;
+    status.textContent = "";
+    try {
+      await client.addFriend(profileID);
+      actionFailed = false;
+    } catch {
+      actionFailed = true;
+      status.textContent = "Couldn't confirm the action. Checking friendship…";
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  });
+  async function refresh() {
+    button.disabled = true;
+    try {
+      const relation = await client.friendship(profileID);
+      if (generation !== revision) return;
+      button.hidden = relation.state === "self";
+      button.textContent = ({
+        signed_out: "Sign in to add to friends",
+        none: "Add to friends",
+        incoming: "Accept friend request",
+        outgoing: "Request sent",
+        accepted: "Friends",
+        self: "Your profile",
+      })[relation.state];
+      button.disabled = ["outgoing", "accepted", "self"].includes(
+        relation.state,
+      );
+      status.textContent =
+        actionFailed && ["none", "incoming"].includes(relation.state)
+          ? "The action wasn't confirmed. Please try again."
+          : "";
+    } catch {
+      if (generation !== revision) return;
+      button.disabled = true;
+      status.textContent = "Couldn't check friendship. ";
+      status.append(action("Retry", refresh, "button secondary"));
+    }
+  }
+  box.append(button, status);
+  void refresh();
+  return box;
+}
 function render(p, t) {
   clear();
   authButton();
@@ -89,7 +146,9 @@ function render(p, t) {
   }
   if (p.profile) {
     if (p.profile.avatar_path) main.append(image(p.profile.id, "", true));
-    main.append(node("h1", p.profile.display_name), node("h2", "Wishlists"));
+    main.append(node("h1", p.profile.display_name));
+    if (p.kind === "profile") main.append(friendshipAction(p.profile.id));
+    main.append(node("h2", "Wishlists"));
     const grid = node("div", null, "grid");
     for (const w of p.wishlists || []) {
       const a = anchor("", link("wishlist", w.id), "card");

@@ -196,3 +196,82 @@ Deno.test("a delayed login cannot restore a session after logout", async () => {
   await pending;
   assert(!f.client.isSignedIn());
 });
+Deno.test("profile friendship requires sign in and never sends to self", async () => {
+  const guest = fixture(() => {
+    throw Error("unexpected request");
+  });
+  assert((await guest.client.addFriend(id)).state === "signed_out");
+  assert(guest.calls.length === 0);
+  const own = fixture(() => json({ id }), {
+    access_token: "a",
+    refresh_token: "r",
+  });
+  assert((await own.client.addFriend(id)).state === "self");
+  assert(!own.calls.some((c) => c.url.includes("/rpc/")));
+});
+Deno.test("profile sends one request and repeated action preserves pending state", async () => {
+  const other = "22222222-2222-2222-2222-222222222222";
+  let rows = [];
+  const f = fixture((c) => {
+    if (c.url.endsWith("/auth/v1/user")) return json({ id });
+    if (c.url.includes("/contact_relationships?")) return json(rows);
+    assert(
+      c.url.endsWith("/send_contact_request_v1") && c.data.p_user_id === other,
+    );
+    rows = [{
+      id: "33333333-3333-3333-3333-333333333333",
+      requester_user_id: id,
+      addressee_user_id: other,
+      status: "pending",
+    }];
+    return json(rows);
+  }, { access_token: "a", refresh_token: "r" });
+  assert((await f.client.addFriend(other)).state === "outgoing");
+  assert((await f.client.addFriend(other)).state === "outgoing");
+  assert(f.calls.filter((c) => c.url.includes("/rpc/")).length === 1);
+});
+Deno.test("incoming profile request is accepted using existing relationship ID", async () => {
+  const other = "22222222-2222-2222-2222-222222222222",
+    relation = "33333333-3333-3333-3333-333333333333";
+  let status = "pending";
+  const f = fixture((c) => {
+    if (c.url.endsWith("/auth/v1/user")) return json({ id });
+    if (c.url.includes("/contact_relationships?")) {
+      return json([{
+        id: relation,
+        requester_user_id: other,
+        addressee_user_id: id,
+        status,
+      }]);
+    }
+    assert(
+      c.url.endsWith("/accept_contact_request_v1") &&
+        c.data.p_relationship_id === relation,
+    );
+    status = "accepted";
+    return json([]);
+  }, { access_token: "a", refresh_token: "r" });
+  assert((await f.client.addFriend(other)).state === "accepted");
+  await f.client.addFriend(other);
+  assert(f.calls.filter((c) => c.url.includes("/rpc/")).length === 1);
+});
+Deno.test("invalid relationship never enables a mutation", async () => {
+  const other = "22222222-2222-2222-2222-222222222222";
+  const f = fixture(
+    (c) =>
+      c.url.endsWith("/auth/v1/user") ? json({ id }) : json([{
+        id,
+        requester_user_id: other,
+        addressee_user_id: other,
+        status: "pending",
+      }]),
+    { access_token: "a", refresh_token: "r" },
+  );
+  let failed = false;
+  try {
+    await f.client.addFriend(other);
+  } catch {
+    failed = true;
+  }
+  assert(failed && !f.calls.some((c) => c.url.includes("/rpc/")));
+});

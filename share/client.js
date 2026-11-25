@@ -121,6 +121,74 @@ export function createClient(config, storage, fetcher = fetch) {
     ).replace(/=+$/, "");
   return {
     verified,
+    async friendship(profileID) {
+      if (!uuid.test(profileID) || !await verified()) {
+        return { state: "signed_out" };
+      }
+      const revision = authRevision;
+      const userResponse = await api("/auth/v1/user");
+      if (!userResponse.ok) throw Error("Please sign in again.");
+      const user = await userResponse.json();
+      if (revision !== authRevision) {
+        throw Error("Sign-in changed. Please try again.");
+      }
+      if (!uuid.test(user.id)) throw Error("Invalid account");
+      if (user.id === profileID) return { state: "self" };
+      const query = new URLSearchParams({
+        select: "id,requester_user_id,addressee_user_id,status",
+        or:
+          `(and(requester_user_id.eq.${user.id},addressee_user_id.eq.${profileID}),and(requester_user_id.eq.${profileID},addressee_user_id.eq.${user.id}))`,
+        limit: "1",
+      });
+      const r = await api("/rest/v1/contact_relationships?" + query);
+      if (!r.ok) throw Error("Couldn't check friendship. Please try again.");
+      const rows = await r.json();
+      if (revision !== authRevision) {
+        throw Error("Sign-in changed. Please try again.");
+      }
+      const row = rows[0];
+      if (!row) return { state: "none", userID: user.id };
+      if (!uuid.test(row.id) || !["pending", "accepted"].includes(row.status)) {
+        throw Error("Invalid friendship response");
+      }
+      if (
+        !((row.requester_user_id === user.id &&
+          row.addressee_user_id === profileID) ||
+          (row.requester_user_id === profileID &&
+            row.addressee_user_id === user.id))
+      ) {
+        throw Error("Invalid friendship response");
+      }
+      return {
+        state: row.status === "accepted"
+          ? "accepted"
+          : row.requester_user_id === user.id
+          ? "outgoing"
+          : "incoming",
+        id: row.id,
+        userID: user.id,
+      };
+    },
+    async addFriend(profileID) {
+      const revision = authRevision;
+      const current = await this.friendship(profileID);
+      if (
+        revision !== authRevision ||
+        !["none", "incoming"].includes(current.state)
+      ) return current;
+      const name = current.state === "incoming"
+        ? "accept_contact_request_v1"
+        : "send_contact_request_v1";
+      const params = current.state === "incoming"
+        ? { p_relationship_id: current.id }
+        : { p_user_id: profileID };
+      // The UI reconciles both success and a lost response with a fresh read.
+      await rpc(name, params);
+      if (revision !== authRevision) {
+        throw Error("Sign-in changed. Please try again.");
+      }
+      return await this.friendship(profileID);
+    },
     isSignedIn: () => !!session,
     page: (t) =>
       rpc("share_page_v1", { p_kind: t.kind, p_id: t.id, p_offset: t.offset }),
